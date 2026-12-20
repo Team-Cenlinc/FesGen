@@ -22,7 +22,7 @@ function onPointerDown(event: PointerEvent) {
 }
 
 function onKeyDown(event: KeyboardEvent) {
-  if (open.value && event.key === "Escape") {
+  if (open.value && !event.defaultPrevented && !event.isComposing && event.key === "Escape") {
     event.preventDefault();
     open.value = false;
     root.value?.querySelector<HTMLButtonElement>(".create-menu__trigger")?.focus();

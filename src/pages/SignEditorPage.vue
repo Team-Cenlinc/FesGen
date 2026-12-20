@@ -32,6 +32,14 @@ const { draft, style, tree, selected, checks } = editor;
 const view = ref<"vector" | "map">("vector");
 const showGrid = ref(true);
 const exportOpen = ref(false);
+
+function openExport(event: MouseEvent) {
+  // WebKit 鼠标点击按钮不会自动聚焦，先让 dialog 记住关闭后应返回的按钮。
+  if (event.currentTarget instanceof HTMLElement)
+    event.currentTarget.focus({ preventScroll: true });
+  exportOpen.value = true;
+}
+
 const hasRendered = ref(false);
 watch(tree, (value) => {
   if (value) hasRendered.value = true;
@@ -167,7 +175,7 @@ function runAffordance(affordance: Affordance) {
 // —— 快捷键：撤销、重做、Esc 取消选择。输入框里交给浏览器自己的撤销。 ——
 function onKeyDown(event: KeyboardEvent) {
   // 页头菜单等已经处理过的按键（比如用 Esc 收起菜单）不再当作编辑器快捷键。
-  if (event.defaultPrevented) return;
+  if (exportOpen.value || event.defaultPrevented || event.isComposing) return;
   const target = event.target;
   const typing =
     target instanceof Element && target.closest("input, textarea, [contenteditable]") !== null;
@@ -179,7 +187,7 @@ function onKeyDown(event: KeyboardEvent) {
   } else if (mod && !typing && event.key.toLowerCase() === "y") {
     event.preventDefault();
     editor.redo();
-  } else if (event.key === "Escape" && !exportOpen.value && !typing) {
+  } else if (event.key === "Escape" && !typing) {
     selected.value = null;
   }
 }
@@ -229,12 +237,7 @@ onBeforeUnmount(() => document.removeEventListener("keydown", onKeyDown));
           <PhArrowUUpRight :size="18" weight="bold" aria-hidden="true" />
           <span class="visually-hidden">{{ m.editor.redo }}</span>
         </button>
-        <button
-          type="button"
-          class="button button--primary"
-          :disabled="!tree"
-          @click="exportOpen = true"
-        >
+        <button type="button" class="button button--primary" :disabled="!tree" @click="openExport">
           <PhExport :size="18" weight="bold" aria-hidden="true" />
           {{ m.editor.export }}
         </button>
