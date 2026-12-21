@@ -80,10 +80,24 @@ export function createHeaderController(header: HTMLElement): HeaderController {
     active.direction = "opening";
     delete menu.dataset.closing;
     active.animation.reverse();
+    clearAfterOpening(menu, active.animation);
+  }
+
+  function clearAfterOpening(menu: HTMLDetailsElement, animation: Animation) {
+    void animation.finished.then(
+      () => {
+        const active = menuAnimations.get(menu);
+        if (active?.animation !== animation || active.direction !== "opening") return;
+        animation.cancel();
+        menuAnimations.delete(menu);
+      },
+      () => undefined,
+    );
   }
 
   function openMenu(menu: HTMLDetailsElement) {
-    if (!menu.open) return;
+    // 与设置 open 同步裁切，等异步 toggle 事件可能先闪出整块面板。
+    menu.open = true;
     menus.forEach((other) => {
       if (other !== menu && other.open) closeMenu(other);
     });
@@ -101,15 +115,8 @@ export function createHeaderController(header: HTMLElement): HeaderController {
       easing: motionEasing(),
       fill: "both",
     });
-    const record = { direction: "opening" as const, animation };
-    menuAnimations.set(menu, record);
-    animation.finished
-      .catch(() => undefined)
-      .then(() => {
-        if (menuAnimations.get(menu) !== record || record.direction !== "opening") return;
-        animation.cancel();
-        menuAnimations.delete(menu);
-      });
+    menuAnimations.set(menu, { direction: "opening", animation });
+    clearAfterOpening(menu, animation);
   }
 
   function closeMenu(menu: HTMLDetailsElement, restoreFocus = false) {
@@ -122,6 +129,7 @@ export function createHeaderController(header: HTMLElement): HeaderController {
     const finish = () => {
       const shouldRestoreFocus = restoreFocus && menu.contains(document.activeElement);
       menu.removeAttribute("open");
+      menuAnimations.get(menu)?.animation.cancel();
       delete menu.dataset.closing;
       menuAnimations.delete(menu);
       hoverPreviewMenus.delete(menu);
@@ -166,21 +174,12 @@ export function createHeaderController(header: HTMLElement): HeaderController {
 
   menus.forEach((menu) => {
     menu.addEventListener(
-      "toggle",
-      () => {
-        if (menu.open) openMenu(menu);
-      },
-      { signal },
-    );
-
-    menu.addEventListener(
       "pointerenter",
       () => {
         if (!supportsHoverPreview() || pinnedMenus.has(menu)) return;
         cancelHoverClose(menu);
         hoverPreviewMenus.add(menu);
-        if (menu.open) reopenMenu(menu);
-        else menu.open = true;
+        if (!menu.open || menu.dataset.closing) openMenu(menu);
       },
       { signal },
     );
@@ -206,21 +205,17 @@ export function createHeaderController(header: HTMLElement): HeaderController {
     menu.querySelector<HTMLElement>("summary")?.addEventListener(
       "click",
       (event) => {
-        if (!menu.open) {
-          // 触摸、键盘或没有先悬停的点击：打开并固定。
-          pinnedMenus.add(menu);
-          return;
-        }
         event.preventDefault();
         cancelHoverClose(menu);
-        if (hoverPreviewMenus.has(menu)) {
-          // 悬停预览之后的第一次点击用来固定菜单，而不是把它关掉。
+        // 收起途中点击也要重新展开，即使它之前只是悬停预览。
+        const shouldOpen = !menu.open || menuAnimations.get(menu)?.direction === "closing";
+        if (shouldOpen || hoverPreviewMenus.has(menu)) {
           hoverPreviewMenus.delete(menu);
           pinnedMenus.add(menu);
-          return;
+          if (shouldOpen) openMenu(menu);
+        } else {
+          closeMenu(menu);
         }
-        if (menuAnimations.get(menu)?.direction === "closing") reopenMenu(menu);
-        else closeMenu(menu);
       },
       { signal },
     );
@@ -248,7 +243,13 @@ export function createHeaderController(header: HTMLElement): HeaderController {
   document.addEventListener(
     "keydown",
     (event) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        (event.target instanceof Element && event.target.closest("dialog[open]"))
+      )
+        return;
       const open = menus.filter(
         (menu) => menu.open && menuAnimations.get(menu)?.direction !== "closing",
       );
@@ -269,7 +270,6 @@ export function createHeaderController(header: HTMLElement): HeaderController {
   let hoverContractTimer: number | undefined;
   let layoutIntent: { compact: boolean; hoverExpanded: boolean } | undefined;
   let handoffRun = 0;
-  let handoffController: AbortController | undefined;
 
   function cancelHoverContract() {
     if (hoverContractTimer === undefined) return;
@@ -300,36 +300,18 @@ export function createHeaderController(header: HTMLElement): HeaderController {
   }
 
   function cancelHandoff() {
-    handoffRun += 1;
-    handoffController?.abort();
-    handoffController = undefined;
-    return handoffRun;
+    return ++handoffRun;
   }
 
-  /** 等目标内容的透明度过渡结束；元素不存在时直接继续，不用定时器兜底跳变。 */
-  function waitForOpacity(element: Element | null, run: number) {
-    if (!element) return Promise.resolve();
-    const controller = new AbortController();
-    handoffController = controller;
-    return new Promise<void>((resolve) => {
-      const complete = () => {
-        if (handoffController === controller) handoffController = undefined;
-        resolve();
-      };
-      const onEnd = (event: Event) => {
-        if (
-          event.target === element &&
-          event instanceof TransitionEvent &&
-          event.propertyName === "opacity"
-        ) {
-          complete();
-        }
-      };
-      controller.signal.addEventListener("abort", complete, { once: true });
-      element.addEventListener("transitionend", onEnd, { signal: controller.signal });
-      element.addEventListener("transitioncancel", onEnd, { signal: controller.signal });
-      if (run !== handoffRun) controller.abort();
-    });
+  // display:none 切换、快速反向时可能根本没有 transitionend。只等本次实际生成的过渡。
+  async function waitForOpacity(element: Element | null) {
+    const transition = element
+      ?.getAnimations()
+      .find(
+        (animation) =>
+          "transitionProperty" in animation && animation.transitionProperty === "opacity",
+      );
+    await transition?.finished.catch(() => undefined);
   }
 
   function revealContent(
@@ -338,12 +320,15 @@ export function createHeaderController(header: HTMLElement): HeaderController {
     run: number,
   ) {
     setContentPhase(phase);
-    const completion = waitForOpacity(header.querySelector(selector), run);
+    const target = header.querySelector(selector);
+    // 先让刚从 display:none 恢复的内容以透明状态参与布局，再启动淡入。
+    if (target) void getComputedStyle(target).opacity;
     window.requestAnimationFrame(() => {
-      if (run === handoffRun) setContentPhase(phase, true);
-    });
-    void completion.then(() => {
-      if (run === handoffRun) setContentPhase(undefined);
+      if (run !== handoffRun) return;
+      setContentPhase(phase, true);
+      void waitForOpacity(target).then(() => {
+        if (run === handoffRun) setContentPhase(undefined);
+      });
     });
   }
 
@@ -354,11 +339,11 @@ export function createHeaderController(header: HTMLElement): HeaderController {
     if (layoutIntent?.compact === compact && layoutIntent.hoverExpanded === normalizedHover) return;
     layoutIntent = { compact, hoverExpanded: normalizedHover };
 
-    // 完整出口牌即将被紧凑态替代时先收起，避免回到完整态时遗留展开状态。
-    if (compact && !normalizedHover) {
-      const fullExit = header.querySelector<HTMLDetailsElement>(".exit-menu");
-      if (fullExit) closeMenu(fullExit);
-    }
+    // 切换密度时收起即将隐藏的出口菜单。
+    const hiddenExit = header.querySelector<HTMLDetailsElement>(
+      compact && !normalizedHover ? ".exit-menu" : ".compact-exit-menu",
+    );
+    if (hiddenExit) closeMenu(hiddenExit);
 
     if (!animate || !canStageHandoff()) {
       cancelHandoff();
@@ -389,7 +374,7 @@ export function createHeaderController(header: HTMLElement): HeaderController {
         return;
       }
       setContentPhase("contracting");
-      void waitForOpacity(header.querySelector(".exit-menu"), run).then(() => {
+      void waitForOpacity(header.querySelector(".exit-menu")).then(() => {
         if (run !== handoffRun) return;
         applyLayoutState(compact, normalizedHover);
         revealContent("compact-entering", ".home-nav-compact-signal", run);
@@ -403,7 +388,7 @@ export function createHeaderController(header: HTMLElement): HeaderController {
       return;
     }
     setContentPhase("expanding");
-    void waitForOpacity(header.querySelector(".compact-exit-menu"), run).then(() => {
+    void waitForOpacity(header.querySelector(".compact-exit-menu")).then(() => {
       if (run !== handoffRun) return;
       applyLayoutState(compact, normalizedHover);
       revealContent("expanded-entering", ".exit-menu", run);
@@ -477,13 +462,14 @@ export function createHeaderController(header: HTMLElement): HeaderController {
 
   function scheduleHoverContract() {
     cancelHoverContract();
+    if (!compactLayoutQuery.matches || !layoutIntent?.hoverExpanded) return;
     if (mustStayExpanded()) {
       setLayoutState(false, false);
       return;
     }
     hoverContractTimer = window.setTimeout(() => {
       hoverContractTimer = undefined;
-      if (header.matches(":hover")) return;
+      if (!layoutIntent?.hoverExpanded || header.matches(":hover")) return;
       if (mustStayExpanded()) setLayoutState(false, false);
       else setLayoutState(true, false);
     }, COMPACT_HOVER_CONTRACT_DELAY);
@@ -500,6 +486,7 @@ export function createHeaderController(header: HTMLElement): HeaderController {
         window.cancelAnimationFrame(syncFrame);
         syncFrame = undefined;
       }
+      cancelHoverContract();
       layoutIntent = undefined;
       lastScrollPosition = window.scrollY;
       scrollDirection = undefined;

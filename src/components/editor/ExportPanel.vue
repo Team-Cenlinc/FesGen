@@ -117,18 +117,44 @@ function copyCommand() {
   return copy(command.value, commandLine.value);
 }
 
-function onKeyDown(event: KeyboardEvent) {
-  if (event.key === "Escape") emit("close");
+const dialog = ref<HTMLDialogElement>();
+let pressedBackdrop = false;
+
+function onPointerDown(event: PointerEvent) {
+  pressedBackdrop = event.target === dialog.value;
 }
-onMounted(() => document.addEventListener("keydown", onKeyDown));
-onBeforeUnmount(() => {
-  document.removeEventListener("keydown", onKeyDown);
-});
+
+// 原生模态框会隔离背景，但在首尾按 Tab 仍可能转到浏览器工具栏。
+function cycleFocus(event: KeyboardEvent) {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+  if (!dialog.value) return;
+  const controls = Array.from(dialog.value.querySelectorAll<HTMLElement>("button, input")).filter(
+    (control) => control.tabIndex >= 0 && !control.matches(":disabled"),
+  );
+  if (!controls.length) return;
+  const first = controls[0]!;
+  const last = controls[controls.length - 1]!;
+  if (event.target !== (event.shiftKey ? first : last)) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first).focus();
+}
+
+onMounted(() => dialog.value?.showModal());
+onBeforeUnmount(() => dialog.value?.close());
 </script>
 
 <template>
-  <div class="export-backdrop" @click.self="emit('close')">
-    <section class="export" role="dialog" aria-labelledby="export-title" aria-modal="true">
+  <dialog
+    ref="dialog"
+    class="export-backdrop"
+    aria-labelledby="export-title"
+    @keydown.stop
+    @keydown.tab="cycleFocus"
+    @cancel.prevent="emit('close')"
+    @pointerdown="onPointerDown"
+    @click.self="pressedBackdrop && emit('close')"
+  >
+    <section class="export">
       <header class="export__head">
         <h2 id="export-title" class="export__title">{{ m.exporting.title }}</h2>
         <button
@@ -230,17 +256,34 @@ onBeforeUnmount(() => {
         {{ m.exporting.download }}
       </button>
     </section>
-  </div>
+  </dialog>
 </template>
 
 <style scoped>
+:global(html:has(.export-backdrop[open])) {
+  overflow: hidden;
+}
+
 .export-backdrop {
   position: fixed;
-  z-index: 40;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: none;
+  color: inherit;
+  background: transparent;
+  overscroll-behavior: contain;
   inset: 0;
-  display: grid;
   place-items: center;
   padding: 16px;
+  &[open] {
+    display: grid;
+  }
+}
+
+.export-backdrop::backdrop {
   background: rgb(10 12 13 / 0.42);
 }
 
@@ -248,19 +291,22 @@ onBeforeUnmount(() => {
   display: grid;
   gap: 16px;
   width: min(520px, 100%);
-  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overscroll-behavior: contain;
   overflow-y: auto;
   padding: 24px;
   border: var(--border-sign);
   background: var(--color-surface);
   box-shadow: var(--shadow-feedback);
-  transition:
-    opacity 180ms var(--ease-out),
-    transform 180ms var(--ease-out);
+  @media (prefers-reduced-motion: no-preference) {
+    transition:
+      opacity 180ms var(--ease-out),
+      transform 180ms var(--ease-out);
 
-  @starting-style {
-    opacity: 0;
-    transform: scale(0.97);
+    @starting-style {
+      opacity: 0;
+      transform: scale(0.97);
+    }
   }
 }
 
