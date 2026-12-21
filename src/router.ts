@@ -13,6 +13,7 @@ export const router = createRouter({
   scrollBehavior: (_to, _from, savedPosition) => savedPosition ?? { top: 0 },
   routes: [
     { path: "/", name: "library", component: LibraryPage },
+    { path: "/index.html", redirect: { name: "library" } },
     {
       path: "/sign/:id",
       name: "sign",
@@ -20,5 +21,10 @@ export const router = createRouter({
       props: true,
     },
     { path: "/map-art", name: "map-art", component: () => import("./pages/MapArtPage.vue") },
+    {
+      path: "/:pathMatch(.*)*",
+      name: "not-found",
+      component: () => import("./pages/NotFoundPage.vue"),
+    },
   ],
 });

@@ -23,6 +23,13 @@ export const zhHans = {
     more: "菜单",
     moreHint: "站内导航与外部服务",
   },
+  notFound: {
+    title: "找不到页面",
+    subtitle: "404 · Page Not Found",
+    description: "这个链接可能已失效，请检查网址，或从下面的入口继续。",
+    home: "返回作品库",
+    mapArt: "打开地图画工具",
+  },
   serviceDesk: {
     label: "服务台",
     appearance: "外观",
